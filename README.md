@@ -99,6 +99,25 @@ $env:FLUXER_ASAR = "C:\Users\<USERNAME>\AppData\Local\fluxer_desktop\current\res
 node installer\cli\index.js
 ```
 
+### Surviving Fluxer auto-updates
+
+Fluxer updates itself with Velopack: the new version is unpacked over
+`%LOCALAPPDATA%\fluxer_desktop\current`, which replaces the patched
+`app.asar` and drops Reflux. Reflux survives updates automatically, with no
+external watcher or startup task:
+
+- The injected main process wraps Velopack's `UpdateManager.waitExitThenApplyUpdate`
+  (the single point where a staged update is applied — on quit or on demand).
+- Before the apply runs, every unpatched nupkg in `packages\` is patched in
+  place: `installer/patch-nupkg.ps1` extracts `lib/app/resources/app.asar`,
+  runs the same in-place patch as the CLI, and rewrites the zip entry.
+- The swapped-in `current` therefore arrives pre-patched; nothing to repair
+  afterwards. Each name+size is patched once per app run.
+
+If the wrap cannot be installed (Velopack layout change), the main log warns
+`velopack apply hook unavailable` and updates will drop Reflux until the CLI
+is run again.
+
 ### Building Linux artifacts
 
 The build detects the current operating system automatically:

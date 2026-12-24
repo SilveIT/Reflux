@@ -19,6 +19,7 @@ import {createRequire}  from 'node:module';
 import {fileURLToPath}  from 'node:url';
 import * as nodePath    from 'node:path';
 import * as nodeFs      from 'node:fs';
+import {spawn}          from 'node:child_process';
 import {app, ipcMain, session, webContents} from 'electron';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -235,6 +236,56 @@ function stripCsp(targetSession) {
 }
 
 // ---------------------------------------------------------------------------
+// Update survival
+// ---------------------------------------------------------------------------
+
+const PACKAGES_DIR = nodePath.join(process.env.LOCALAPPDATA || '', 'fluxer_desktop', 'packages');
+const PATCH_SCRIPT = nodePath.join(REFLUX_ROOT, 'installer', 'patch-nupkg.ps1');
+const patchedPackages = new Set();
+
+/** Patch one nupkg out-of-process; resolves when the patcher exits. */
+function patchNupkg(full) {
+	const key = `${nodePath.basename(full)}:${nodeFs.statSync(full).size}`;
+	if (patchedPackages.has(key)) return Promise.resolve();
+	patchedPackages.add(key);
+	return new Promise((resolve) => {
+		const child = spawn('powershell.exe',
+			['-NoProfile', '-WindowStyle', 'Hidden', '-File', PATCH_SCRIPT, '-Nupkg', full],
+			{stdio: 'ignore'});
+		child.on('close', () => resolve());
+		child.on('error', () => resolve());
+	});
+}
+
+/** Patch every unpatched nupkg in packages\ and await completion. */
+async function patchPendingPackages() {
+	let names;
+	try { names = nodeFs.readdirSync(PACKAGES_DIR); } catch { return; }
+	for (const name of names) {
+		if (!name.endsWith('.nupkg')) continue;
+		try { await patchNupkg(nodePath.join(PACKAGES_DIR, name)); } catch { /* stat/read race */ }
+	}
+}
+
+/**
+ * Velopack downloads update nupkgs into packages\ and applies them on quit
+ * (UpdateManager.waitExitThenApplyUpdate).  Wrapping that method patches every
+ * unpatched package before apply on every apply path — no race, no watcher.
+ */
+function startNupkgSurvival() {
+	try {
+		const req = createRequire(nodePath.join(nodePath.dirname(process.execPath), 'resources', 'noop.js'));
+		const {UpdateManager} = req('velopack');
+		const origApply = UpdateManager.prototype.waitExitThenApplyUpdate;
+		UpdateManager.prototype.waitExitThenApplyUpdate = function (...args) {
+			return patchPendingPackages().then(() => origApply.apply(this, args));
+		};
+	} catch (err) {
+		console.warn('[Reflux:Main] velopack apply hook unavailable:', err.message);
+	}
+}
+
+// ---------------------------------------------------------------------------
 // Boot
 // ---------------------------------------------------------------------------
 
@@ -255,6 +306,8 @@ app.whenReady().then(async () => {
   session.defaultSession.setPreloads([PRELOAD_PATH]);
 
   stripCsp(session.defaultSession);
+
+  startNupkgSurvival();
 
   // Load and start all enabled plugins (main-process side).  This must happen
   // after app ready because plugins may touch Electron session APIs.

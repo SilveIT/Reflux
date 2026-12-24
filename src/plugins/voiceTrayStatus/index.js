@@ -46,28 +46,79 @@ function loadIcons() {
   return icons;
 }
 
+// Minimal PNG decode (our generator writes filter-0 scanlines) and ICO encode,
+// so the unread dot composites without relying on nativeImage bitmap APIs.
+const zlib = require('node:zlib');
+
+function decodePng(buf) {
+  let off = 8, width = 0, height = 0;
+  const idat = [];
+  while (off < buf.length) {
+    const len = buf.readUInt32BE(off);
+    const type = buf.subarray(off + 4, off + 8).toString('ascii');
+    const data = buf.subarray(off + 8, off + 8 + len);
+    if (type === 'IHDR') { width = data.readUInt32BE(0); height = data.readUInt32BE(4); }
+    else if (type === 'IDAT') idat.push(data);
+    off += 12 + len;
+  }
+  const raw = zlib.inflateSync(Buffer.concat(idat));
+  const stride = width * 4 + 1;
+  const data = Buffer.alloc(width * height * 4);
+  for (let y = 0; y < height; y++) raw.copy(data, y * width * 4, y * stride + 1, y * stride + 1 + width * 4);
+  return {width, height, data};
+}
+
+const CRC_TABLE = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(buf) { let c = 0xffffffff; for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
+function pngChunk(type, data) {
+  const head = Buffer.alloc(4); head.writeUInt32BE(data.length);
+  const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(Buffer.concat([Buffer.from(type), data])));
+  return Buffer.concat([head, Buffer.from(type), data, crc]);
+}
+function encodePng(width, height, data) {
+  const stride = width * 4 + 1;
+  const raw = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) data.copy(raw, y * stride + 1, y * width * 4, (y + 1) * width * 4);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4); ihdr[8] = 8; ihdr[9] = 6;
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', zlib.deflateSync(raw)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
 
 // Paint the dot into a copy of the shown glyph, as Fluxer overlays its badge.
-function withUnread(key, base) {
-  if (!base || base.isEmpty()) return null;
+const rawGlyphs = new Map();   // key → decoded RGBA (compositing source)
+function glyphRaw(key) {
+  let raw = rawGlyphs.get(key);
+  if (!raw) {
+    raw = decodePng(fs.readFileSync(path.join(ICON_DIR, `${key}.png`)));
+    rawGlyphs.set(key, raw);
+  }
+  return raw;
+}
+
+function withUnread(key) {
   const cached = dotted.get(key);
   if (cached) return cached;
-  const bmp = base.bitmap;
-  const data = Buffer.from(bmp.data);
-  const s = Math.min(bmp.width, bmp.height);
-  const cx = s * 0.805, cy = s * 0.805, r = s * 0.164;   // bottom-right, 42/128 of the canvas
-  for (let y = Math.max(0, Math.floor(cy - r - 1)); y <= Math.min(bmp.height - 1, Math.ceil(cy + r + 1)); y++) {
-    for (let x = Math.max(0, Math.floor(cx - r - 1)); x <= Math.min(bmp.width - 1, Math.ceil(cx + r + 1)); x++) {
+  const {width, height, data} = glyphRaw(key);
+  const s = Math.min(width, height);
+  const cx = s * 0.78, cy = s * 0.22, r = s * 0.22;   // top-right, like Fluxer's badge
+  for (let y = Math.max(0, Math.floor(cy - r - 1)); y <= Math.min(height - 1, Math.ceil(cy + r + 1)); y++) {
+    for (let x = Math.max(0, Math.floor(cx - r - 1)); x <= Math.min(width - 1, Math.ceil(cx + r + 1)); x++) {
       const cov = Math.min(1, Math.max(0, r - Math.hypot(x + 0.5 - cx, y + 0.5 - cy) + 0.5));
       if (cov <= 0) continue;
-      const i = (y * bmp.width + x) * 4;
-      data[i] += (0x47 - data[i]) * cov;          // B
-      data[i + 1] += (0x47 - data[i + 1]) * cov;  // G
-      data[i + 2] += (0xf0 - data[i + 2]) * cov;  // R — #f04747
+      const i = (y * width + x) * 4;
+      data[i] += (0xdd - data[i]) * cov;          // R → #dd
+      data[i + 1] += (0x00 - data[i + 1]) * cov;  // G → #00
+      data[i + 2] += (0x00 - data[i + 2]) * cov;  // B → #00  (#dd0000, Fluxer badge red)
       data[i + 3] = 255;                             // opaque dot
     }
   }
-  const img = nativeImage.createFromBitmap({width: bmp.width, height: bmp.height, data});
+  const img = nativeImage.createFromBuffer(encodePng(width, height, data));
   dotted.set(key, img);
   return img;
 }
@@ -176,11 +227,11 @@ function logIfChanged(text) {
 function applyState() {
   const t = tray();
   if (!t || t.isDestroyed()) return;
-  const art = state === 'idle' ? null : (loadIcons()[state] || null);
-  if (art) primeAppGlyph();
-  const showDot = Boolean(plugin.settingsStore?.get('unreadDot') ?? true);
-  const icon = !art ? null : (showDot && unread > 0 ? withUnread(state, art) : art);
   try {
+    const art = state === 'idle' ? null : (loadIcons()[state] || null);
+    if (art) primeAppGlyph();
+    const showDot = Boolean(plugin.settingsStore?.get('unreadDot') ?? true);
+    const icon = !art ? null : (showDot && unread > 0 ? withUnread(state) : art);
     if (icon) {
       logIfChanged(`paint ${state}${showDot && unread > 0 ? '+unread' : ''}`);
       writeImage(t, icon);
@@ -193,9 +244,14 @@ function applyState() {
 }
 
 function schedule() {
-  state = resolveState();
+  const next = resolveState();
+  const tierChanged = next !== state;
+  state = next;
   if (timer) clearTimeout(timer);
-  timer = setTimeout(() => { timer = null; applyState(); }, DEBOUNCE);
+  // Voice-tier moves (join/leave/speak/mute) paint immediately; the debounce
+  // only coalesces same-tier churn such as unread-count updates.
+  if (tierChanged) applyState();
+  else timer = setTimeout(() => { timer = null; applyState(); }, DEBOUNCE);
 }
 
 // Fluxer constructs its tray and sets a tooltip right away, which is how these hooks find the instance.
@@ -205,8 +261,12 @@ function patchTray() {
   patched = true;
   Tray.prototype.setImage = function (image) {
     appTray = this;
-    if (!applying && image) { lastAppImage = image; captured++; }
-    return origSetImage.call(this, image);
+    const fluxerPaint = !applying && image;
+    if (fluxerPaint) { lastAppImage = image; captured++; }
+    const result = origSetImage.call(this, image);
+    // Fluxer's glyph landed last; put our voice-tier glyph back on top of it.
+    if (fluxerPaint && state !== 'idle') applyState();
+    return result;
   };
   Tray.prototype.setToolTip = function (text) {
     appTray = this;
@@ -227,9 +287,11 @@ function onState(event, data) {
 }
 
 // Unread counts arrive on Fluxer's own channels; anything non-numeric means nothing unread.
+// Fluxer sends -1 (UNREAD_INDICATOR) for "unread present, no mention count" — its own tray
+// reads that as a dot, so treat negatives as one unread instead of flooring them to zero.
 function onCount(event, data) {
   if (nudging) return;                    // this plugin's own nudge, not a count Fluxer reported
-  const n = Number.isFinite(data) ? Math.max(0, Math.floor(data)) : 0;
+  const n = Number.isFinite(data) ? (data < 0 ? 1 : Math.max(0, Math.floor(data))) : 0;
   if (n === unread) return;
   unread = n;
   schedule();

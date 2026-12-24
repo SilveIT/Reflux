@@ -23,6 +23,14 @@
   let hooked = false;   // at least one voice view now runs through this plugin
   const undo = [];      // {holder, key, prev} for wrappers installed in place
 
+  // Connection tier is reported by us, not only by Fluxer's own bridge reaction
+  // (which broke when the renderer build changed): your own participant tile is
+  // mounted ⇔ you are in voice. Mute/deaf come from the same engine tap.
+  let connected;          // undefined | true | false
+  let selfMute;           // undefined | boolean
+  let selfDeaf;           // undefined | boolean
+  let lastConnKey = '';
+
   const checked = new WeakMap();   // fn → true|false; the patch filter runs on every module cache read
 
   function truthy(el, name) {
@@ -34,16 +42,49 @@
   function selfSpeakingInDom() {
     for (const attr of SPEAKING_ATTRS) {
       for (const el of document.querySelectorAll(`[${attr}]`)) {
-        // Your own flag may sit on the speaking element or an ancestor (a tile wraps its chip).
+        // Your own flag may sit on the speaking element, an ancestor, or a descendant
+        // (current build marks your Avatar inside the tile, not the tile itself).
         let self = false;
         for (let node = el, depth = 0; node && depth < 8 && !self; depth++, node = node.parentElement) {
           self = SELF_ATTRS.some((a) => truthy(node, a));
         }
+        if (!self) self = Boolean(el.querySelector(`[${SELF_ATTRS.join('],[')}]`));
         if (!self) continue;
         if (truthy(el, attr)) return true;   // any element carrying your state wins
       }
     }
     return false; // no voice UI mounted: not in voice, or the voice view is closed
+  }
+
+  function voiceUiMounted() {
+    // The voice call view renders tiles/stack avatars carrying data-speaking while
+    // connected; when disconnected it unmounts. Independent of Fluxer's mobx
+    // reaction (DesktopTrayBridge), which breaks silently when the store shape changes.
+    return Boolean(document.querySelector('[data-speaking]'));
+  }
+
+  function readVoiceFlags(obj) {
+    if (!obj || typeof obj !== 'object') return;
+    for (const key of ['isMuted', 'muted', 'locallyMuted']) {
+      if (typeof obj[key] === 'boolean') { selfMute = obj[key]; return; }
+    }
+    for (const key of ['isDeafened', 'deafened', 'locallyDeafened']) {
+      if (typeof obj[key] === 'boolean') { selfDeaf = obj[key]; return; }
+    }
+  }
+
+  // Report the connection tier when it moves; the speaking value keeps its own
+  // latch/hold logic in sample(). Both ride the same bridge channel.
+  function reportConnection() {
+    const mounted = voiceUiMounted();
+    const key = `${mounted}|${selfMute}|${selfDeaf}`;
+    if (key === lastConnKey) return;
+    lastConnKey = key;
+    connected = mounted;
+    const out = {voiceConnected: mounted};
+    if (typeof selfMute === 'boolean') out.selfMute = selfMute;
+    if (typeof selfDeaf === 'boolean') out.selfDeaf = selfDeaf;
+    window.electron?.setTrayRuntimeState?.(out);
   }
 
   // LiveKit rebuilds its participant tile on re-render and a fresh one reads as not speaking for a
@@ -52,6 +93,7 @@
   const HOLD_MS = 1200;
 
   function sample(ignoreHold = false) {
+    reportConnection();
     const fromEngine = typeof engineSpeaking === 'boolean';
     const value = fromEngine ? engineSpeaking : selfSpeakingInDom();
     if (value === reported) {
@@ -102,8 +144,14 @@
   function wrapVoiceView(fn) {
     const wrapped = function (...args) {
       const result = fn.apply(this, args);
+      // Mute/deaf ride the local-media projection's result (locallyMuted/locallyDeafened),
+      // which is not self-marked via args; read it unconditionally.
+      const muteBefore = selfMute, deafBefore = selfDeaf;
+      readVoiceFlags(result);
+      if (selfMute !== muteBefore || selfDeaf !== deafBefore) sample();
       const value = speakingFrom(result);
       if (value !== null && args.some((a) => marksSelf(a))) {
+        for (const a of args) if (marksSelf(a)) readVoiceFlags(a);
         engineSpeaking = value;   // only your own participant counts towards the tray tier
         sample();
       }
@@ -202,6 +250,10 @@
     hooked = false;
     engineSpeaking = undefined;
     reported = undefined;
+    connected = undefined;
+    selfMute = undefined;
+    selfDeaf = undefined;
+    lastConnKey = '';
     window.__reflux_voiceTrayStatus_loaded = false; // let a re-enable run again
   }
 

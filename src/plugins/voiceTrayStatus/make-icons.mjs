@@ -70,9 +70,9 @@ const slash = (x, y) => segment(x, y, 20, 112, 110, 22) - SLASH_W;
 const STATES = {
   // Low alpha dims a bright hue but turns dark blue muddy, so connected stays solid and
   // differs from speaking by lightness alone.
-  connected: { discR: 46.6, col: BRAND, alpha: 1, rimW: 5.6, shineAlpha: 0.7 },
+  connected: { discR: 46.6, col: BRAND, alpha: 1, rimW: 16, shineAlpha: 0.7 },
   // Two near-identical blues read as one state at tray size; the ring carries the difference.
-  speaking:  { discR: 54.6, col: BRAND_BRIGHT, alpha: 1, outlineW: 5.0, outlineCol: VOICE_GREEN, shineAlpha: 1 },
+  speaking:  { discR: 54.6, col: BRAND_BRIGHT, alpha: 1, outlineW: 15, outlineCol: VOICE_GREEN, shineAlpha: 1 },
   muted:     { glyph: mic },
   deafened:  { glyph: headphones },
 };
