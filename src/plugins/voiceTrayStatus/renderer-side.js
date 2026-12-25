@@ -60,7 +60,12 @@
     // The voice call view renders tiles/stack avatars carrying data-speaking while
     // connected; when disconnected it unmounts. Independent of Fluxer's mobx
     // reaction (DesktopTrayBridge), which breaks silently when the store shape changes.
-    return Boolean(document.querySelector('[data-speaking]'));
+    // Linux build may use different attrs; fall back to broader voice indicators.
+    return Boolean(
+      document.querySelector('[data-speaking]') ||
+      document.querySelector('[data-flx-voice-connected]') ||
+      document.querySelector('.voice-connection-status, [data-flx*="voice-connection"]')
+    );
   }
 
   function readVoiceFlags(obj) {
