@@ -4,6 +4,10 @@
   "description": "Installer for Reflux — Fluxer mod loader",
   "private": true,
   "main": "gui/main.js",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/SilveIT/Reflux.git"
+  },
   "scripts": {
     "cli": "node cli/index.js",
     "gui": "electron gui/main.js",
@@ -25,6 +29,7 @@
     "appId": "dev.reflux.installer",
     "productName": "Reflux Installer",
     "copyright": "Reflux contributors",
+    "publish": null,
     "directories": {
       "output": "dist"
     },
