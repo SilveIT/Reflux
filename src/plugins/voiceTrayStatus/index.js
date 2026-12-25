@@ -318,7 +318,10 @@ const plugin = definePlugin({
     for (const c of BADGE_CHANNELS) electron.ipcMain.on(c, onCount);
     log.line('voiceTrayStatus', `started; icons ${Object.keys(loadIcons()).length} loaded; renderer ${fs.existsSync(path.join(__dirname, 'renderer-side.js')) ? 'found' : 'MISSING'}`);
     // Nothing at boot: Fluxer draws its own icon until voice connects.
-    app.whenReady().then(applyState);
+    app.whenReady().then(() => {
+      primeAppGlyph();  // Force Fluxer to repaint so we capture the Tray instance.
+      applyState();
+    });
   },
 
   stop() {
