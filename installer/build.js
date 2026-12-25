@@ -74,7 +74,7 @@ console.log(`\n[2/2] CLI installer (${process.platform === 'win32' ? 'pkg execut
 const cliOut = path.join(DIST, `reflux-${tag}-${target.platform}-cli${target.cliExtension}`);
 
 if (process.platform === 'win32') {
-	execSync(`npx pkg cli/index.js --targets node20-win-x64 --output "${cliOut}"`, {
+	execSync(`npx pkg cli/index.js --targets node22-win-x64 --output "${cliOut}"`, {
 		cwd: ROOT,
 		stdio: 'inherit',
 	});
