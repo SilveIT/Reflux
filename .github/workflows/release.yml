@@ -191,7 +191,7 @@ jobs:
           generate_release_notes: true
           files: |
             dist/**
-            dist-linux/reflux-src.zip
+            dist-linux/**
           body: |
             ## Installation
 
