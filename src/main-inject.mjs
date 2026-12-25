@@ -239,8 +239,11 @@ function stripCsp(targetSession) {
 // Update survival
 // ---------------------------------------------------------------------------
 
-const PACKAGES_DIR = nodePath.join(process.env.LOCALAPPDATA || '', 'fluxer_desktop', 'packages');
-const PATCH_SCRIPT = nodePath.join(REFLUX_ROOT, 'installer', 'patch-nupkg.ps1');
+const isWin = process.platform === 'win32';
+const PACKAGES_DIR = isWin
+  ? nodePath.join(process.env.LOCALAPPDATA || '', 'fluxer_desktop', 'packages')
+  : nodePath.join(process.env.XDG_DATA_HOME || nodePath.join(process.env.HOME || '', '.local', 'share'), 'fluxer_desktop', 'packages');
+const PATCH_SCRIPT = nodePath.join(REFLUX_ROOT, 'installer', isWin ? 'patch-nupkg.ps1' : 'patch-nupkg.sh');
 const patchedPackages = new Set();
 
 /** Patch one nupkg out-of-process; resolves when the patcher exits. */
@@ -249,9 +252,9 @@ function patchNupkg(full) {
 	if (patchedPackages.has(key)) return Promise.resolve();
 	patchedPackages.add(key);
 	return new Promise((resolve) => {
-		const child = spawn('powershell.exe',
-			['-NoProfile', '-WindowStyle', 'Hidden', '-File', PATCH_SCRIPT, '-Nupkg', full],
-			{stdio: 'ignore'});
+		const child = isWin
+			? spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-File', PATCH_SCRIPT, '-Nupkg', full], {stdio: 'ignore'})
+			: spawn('bash', [PATCH_SCRIPT, full], {stdio: 'ignore'});
 		child.on('close', () => resolve());
 		child.on('error', () => resolve());
 	});
