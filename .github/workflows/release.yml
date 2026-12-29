@@ -211,3 +211,16 @@ jobs:
 
             ### Runtime source
             **`reflux-src.zip`** contains the raw Reflux runtime files. The GUI installer downloads this automatically — you only need it if you're doing manual or scripted installs.
+
+      - name: Ensure release is published
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.tag.outputs.name }}"
+          # softprops/action-gh-release may reuse an existing draft when re-running on the same tag.
+          RELEASE_ID=$(gh api repos/${{ github.repository }}/releases/tags/$TAG --jq '.id')
+          IS_DRAFT=$(gh api repos/${{ github.repository }}/releases/$RELEASE_ID --jq '.draft')
+          if [ "$IS_DRAFT" = "true" ]; then
+            gh api repos/${{ github.repository }}/releases/$RELEASE_ID -X PATCH -F draft=false
+            echo "Published release $RELEASE_ID (was draft)."
+          fi
