@@ -36,6 +36,7 @@
     "asar": false,
     "files": [
       "gui/**/*",
+      "paths.js",
       "node_modules/**/*",
       "package.json"
     ],
