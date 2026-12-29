@@ -31,6 +31,7 @@ const fs   = require('fs');
 const os   = require('os');
 const asar = require('@electron/asar');
 const {pathToFileURL} = require('url');
+const {findResourcesDir, findResourcesDirForUninstall} = require('../paths.js');
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -47,35 +48,6 @@ const REFLUX_PRELOAD = path.join(REFLUX_ROOT, 'src', 'preload.js');
  * Squirrel installs Fluxer into versioned subdirectories under %LOCALAPPDATA%.
  * We search inside each product name's folder for the latest app-<version>.
  */
-const home = process.env.HOME || process.env.USERPROFILE || require('os').homedir();
-const localAppData = process.env.LOCALAPPDATA || path.join(process.env.USERPROFILE || 'C:\\Users\\Default', 'AppData', 'Local');
-const dataHome = process.env.XDG_DATA_HOME || path.join(home, '.local', 'share');
-
-const PRODUCT_DIRS = process.platform === 'win32'
-  ? [
-    path.join(localAppData, 'fluxer_desktop'),
-    path.join(localAppData, 'fluxer_app'),
-    path.join(localAppData, 'fluxer_app_canary'),
-    path.join(localAppData, 'Fluxer'),
-    path.join(localAppData, 'Fluxer Canary'),
-    path.join('C:\\', 'Program Files', 'Fluxer', 'resources'),
-    path.join('C:\\', 'Program Files (x86)', 'Fluxer', 'resources'),
-  ]
-  : [
-    path.join(dataHome, 'Fluxer'),
-    path.join(dataHome, 'fluxer'),
-    path.join(dataHome, 'fluxer_app'),
-    path.join(home, '.config', 'Fluxer'),
-    path.join(home, '.config', 'fluxer'),
-    '/opt/Fluxer/resources',
-    '/opt/fluxer/resources',
-    '/opt/fluxer-bin/resources',
-    '/opt/fluxer_app/resources',
-    '/usr/lib/Fluxer/resources',
-    '/usr/lib/fluxer/resources',
-    '/usr/share/Fluxer/resources',
-    '/usr/share/fluxer/resources',
-  ];
 
 /** Path inside the asar where the main-process entry lives (ESM). */
 const ASAR_MAIN_ENTRY = 'dist/main/index.js';
@@ -86,53 +58,6 @@ const ASAR_PRELOAD_ENTRY = 'dist/preload/index.cjs';
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-/**
- * Within a Squirrel product directory, find the resources folder of the latest
- * installed version (app-<version>/resources, or Velopack current/resources).
- * @param {string} productDir  e.g. %LOCALAPPDATA%\Fluxer
- * @returns {string|null}
- */
-function findLatestResourcesDir(productDir) {
-  if (!fs.existsSync(productDir)) return null;
-
-  const appDirs = fs.readdirSync(productDir, { withFileTypes: true })
-    .filter(e => e.isDirectory() && (e.name.startsWith('app-') || e.name === 'current'))
-    .map(e => e.name)
-    .sort()          // lexicographic sort is fine for semver-like "app-1.2.3"
-    .reverse();      // newest first
-
-  for (const dir of appDirs) {
-    const resources = path.join(productDir, dir, 'resources');
-    const asarPath  = path.join(resources, 'app.asar');
-    if (fs.existsSync(asarPath)) return resources;
-  }
-  return null;
-}
-
-/**
- * Locate Fluxer's resources directory.
- * @returns {string}
- */
-function findResourcesDir() {
-  if (process.env.FLUXER_ASAR) {
-    return path.dirname(process.env.FLUXER_ASAR);
-  }
-
-  for (const dir of PRODUCT_DIRS) {
-    // Direct resources dir (Program Files style).
-    if (fs.existsSync(path.join(dir, 'app.asar'))) return dir;
-    // Squirrel style — find latest versioned subdir.
-    const resources = findLatestResourcesDir(dir);
-    if (resources) return resources;
-  }
-
-  throw new Error(
-    'Could not locate Fluxer\'s resources directory.\n' +
-    'Searched:\n' + PRODUCT_DIRS.map(d => '  ' + d).join('\n') + '\n' +
-    'Set FLUXER_ASAR=/full/path/to/app.asar and retry.'
-  );
-}
 
 /**
  * Serialize a uint32 in Electron's pickle format (8-byte outer length + value).
