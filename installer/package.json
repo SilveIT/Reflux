@@ -14,7 +14,7 @@
     "build": "node build.js"
   },
   "reflux": {
-    "githubRepo": "its3rr0rswrld/Reflux"
+    "githubRepo": "SilveIT/Reflux"
   },
   "dependencies": {
     "@electron/asar": "^3.2.13"

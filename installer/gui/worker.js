@@ -17,7 +17,7 @@ process.noAsar = true;
 const ASAR_MAIN_ENTRY = 'dist/main/index.js';
 const ASAR_PRELOAD_ENTRY = 'dist/preload/index.cjs';
 const LEGACY_ASAR_MAIN_ENTRIES = ['src-electron/dist/main/index.js'];
-const GITHUB_REPO = 'its3rr0rswrld/Reflux';
+const GITHUB_REPO = 'SilveIT/Reflux';
 
 const HOME = process.env.HOME || os.homedir();
 const APPDATA = process.platform === 'win32'
