@@ -51,6 +51,7 @@ function getLinuxExecutableResourceDirs() {
 function getProductDirs() {
     if (process.platform === 'win32') {
         return [
+            path.join(LOCALAPPDATA, 'fluxer_desktop'),
             path.join(LOCALAPPDATA, 'fluxer_app'),
             path.join(LOCALAPPDATA, 'fluxer_app_canary'),
             path.join(LOCALAPPDATA, 'Fluxer'),
@@ -67,12 +68,15 @@ function getProductDirs() {
             '/opt/fluxer/resources',
             '/opt/fluxer-bin/resources',
             '/opt/fluxer_app/resources',
+            '/opt/fluxer_desktop/resources',
             '/usr/lib/Fluxer/resources',
             '/usr/lib/fluxer/resources',
             '/usr/share/Fluxer/resources',
             '/usr/share/fluxer/resources',
             path.join(HOME, '.local', 'share', 'fluxer', 'resources'),
+            path.join(HOME, '.local', 'share', 'fluxer_desktop', 'resources'),
             path.join(HOME, '.config', 'fluxer', 'resources'),
+            path.join(HOME, '.config', 'fluxer_desktop', 'resources'),
         ];
     }
 
@@ -86,7 +90,7 @@ function findLatestResourcesDir(productDir) {
     try {
         const appDirs = fs
             .readdirSync(productDir, {withFileTypes: true})
-            .filter((e) => e.isDirectory() && e.name.startsWith('app-'))
+            .filter((e) => e.isDirectory() && (e.name.startsWith('app-') || e.name === 'current'))
             .map((e) => e.name)
             .sort()
             .reverse();
