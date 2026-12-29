@@ -122,7 +122,7 @@ function findResourcesDirForUninstall() {
         try {
             const appDirs = fs
                 .readdirSync(dir, {withFileTypes: true})
-                .filter((e) => e.isDirectory() && e.name.startsWith('app-'))
+                .filter((e) => e.isDirectory() && (e.name.startsWith('app-') || e.name === 'current'))
                 .map((e) => e.name)
                 .sort()
                 .reverse();
