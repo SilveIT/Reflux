@@ -277,7 +277,9 @@ async function patchPendingPackages() {
  */
 function startNupkgSurvival() {
 	try {
-		const req = createRequire(nodePath.join(nodePath.dirname(process.execPath), 'resources', 'noop.js'));
+		// velopack lives inside app.asar; resolve it from the asar's node_modules.
+		const asarDir = path.join(path.dirname(process.execPath), 'resources');
+		const req = createRequire(path.join(asarDir, 'node_modules', 'velopack', 'index.js'));
 		const {UpdateManager} = req('velopack');
 		const origApply = UpdateManager.prototype.waitExitThenApplyUpdate;
 		UpdateManager.prototype.waitExitThenApplyUpdate = function (...args) {

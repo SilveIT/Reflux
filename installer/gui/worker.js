@@ -109,12 +109,9 @@ function safeMove(src, dest) {
         try {
             fs.renameSync(src, dest);
         } catch (err) {
-            if (err.code === 'EXDEV') { // Cross-device move fallback (/tmp -> system drive)
-                fs.copyFileSync(src, dest);
-                fs.unlinkSync(src);
-            } else {
-                throw err;
-            }
+            // Cross-device or locked-file fallback: copy then delete source.
+            fs.copyFileSync(src, dest);
+            fs.unlinkSync(src);
         }
     }
 }
