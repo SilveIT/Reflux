@@ -182,6 +182,7 @@ jobs:
           fi
 
       - name: Create release
+        continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.name }}
