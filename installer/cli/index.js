@@ -162,9 +162,15 @@ function patchAsarEntry(asarPath, entryPath, patchLine) {
   }
 
   const originalStr = originalBuf.toString('utf8');
-  if (originalStr.startsWith(patchLine)) return false;
+  // Strip any existing Reflux main-inject import line(s) first.  Re-patching from
+  // a different install location (dev repo vs installed AppData) must replace the
+  // old line, not stack a second one — two imports evaluate main-inject.mjs twice
+  // → registerIpc() runs twice → "second handler for reflux:get-setting".
+  const stripped = originalStr.replace(/await import\("[^"]*main-inject\.mjs"\);\n?/g, '');
+  const patchedStr = `${patchLine}\n${stripped}`;
+  if (patchedStr === originalStr) return false; // already exactly this line
 
-  const patchedBuf = Buffer.from(`${patchLine}\n${originalStr}`, 'utf8');
+  const patchedBuf = Buffer.from(patchedStr, 'utf8');
   const sizeDelta = patchedBuf.length - oldSize;
 
   entry.size = patchedBuf.length;

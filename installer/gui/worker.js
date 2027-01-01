@@ -264,9 +264,14 @@ function patchAsarEntry(asarPath, entryPath, patchLine) {
     fs.closeSync(rfd);
 
     const originalStr = originalBuf.toString('utf8');
-    if (originalStr.startsWith(patchLine)) return false;
+    // Strip any existing Reflux main-inject import line(s) first so re-patching
+    // from a different install location replaces the old line instead of stacking
+    // a second one (two imports = two registerIpc() calls = "second handler").
+    const stripped = originalStr.replace(/await import\("[^"]*main-inject\.mjs"\);\n?/g, '');
+    const patchedStr = patchLine + '\n' + stripped;
+    if (patchedStr === originalStr) return false;
 
-    const patchedBuf = Buffer.from(patchLine + '\n' + originalStr, 'utf8');
+    const patchedBuf = Buffer.from(patchedStr, 'utf8');
     const sizeDelta = patchedBuf.length - oldSize;
 
     entry.size = patchedBuf.length;
@@ -402,12 +407,16 @@ async function runInstallFull(asarPath, resourcesDir, mainInjectLine) {
     }
 
     const contents = fs.readFileSync(mainEntryPath, 'utf8');
-    if (contents.startsWith(mainInjectLine)) {
+    // Strip existing Reflux main-inject import line(s) so re-patching from a
+    // different location replaces rather than stacks (avoids double registerIpc).
+    const stripped = contents.replace(/await import\("[^"]*main-inject\.mjs"\);\n?/g, '');
+    const patchedStr = mainInjectLine + '\n' + stripped;
+    if (patchedStr === contents) {
         safeRemoveDir(extractDir);
         return false;
     }
 
-    fs.writeFileSync(mainEntryPath, mainInjectLine + '\n' + contents, 'utf8');
+    fs.writeFileSync(mainEntryPath, patchedStr, 'utf8');
 
     send('step', 'Repacking asar — this may take a moment…');
     await asar.createPackage(extractDir, repackedAsar);
