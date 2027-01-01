@@ -8,15 +8,13 @@ const http = require('node:http');
 const os = require('node:os');
 const {execSync} = require('node:child_process');
 const asar = require('@electron/asar');
-const {pathToFileURL} = require('node:url');
+const {MAIN_ENTRY_CANDIDATES, findMainEntryInAsar, buildMainInjectLine, stripRefluxImports, patchAsarEntry} = require('../asar-patch.js');
 
 process.noAsar = true;
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-const ASAR_MAIN_ENTRY = 'dist/main/index.js';
 const ASAR_PRELOAD_ENTRY = 'dist/preload/index.cjs';
-const LEGACY_ASAR_MAIN_ENTRIES = ['src-electron/dist/main/index.js'];
 const GITHUB_REPO = 'SilveIT/Reflux';
 
 const HOME = process.env.HOME || os.homedir();
@@ -190,149 +188,6 @@ async function getRefluxSrc() {
     return await downloadSrc();
 }
 
-// ── Asar pickle helpers ───────────────────────────────────────────────────────
-
-function pickleUInt32(value) {
-    const buf = Buffer.allocUnsafe(8);
-    buf.writeUInt32LE(4, 0);
-    buf.writeUInt32LE(value, 4);
-    return buf;
-}
-
-function pickleString(str) {
-    const strBuf = Buffer.from(str, 'utf8');
-    const aligned = (strBuf.length + 3) & ~3;
-    const buf = Buffer.allocUnsafe(4 + 4 + aligned);
-    buf.writeUInt32LE(4 + aligned, 0);
-    buf.writeUInt32LE(strBuf.length, 4);
-    strBuf.copy(buf, 8);
-    if (aligned > strBuf.length) buf.fill(0, 8 + strBuf.length);
-    return buf;
-}
-
-// ── Asar header helpers ───────────────────────────────────────────────────────
-
-function getAsarEntry(files, entryPath) {
-    const parts = entryPath.split('/');
-    let node = files;
-    for (let i = 0; i < parts.length; i++) {
-        const child = node[parts[i]];
-        if (!child) return null;
-        if (i === parts.length - 1) return child;
-        if (!child.files) return null;
-        node = child.files;
-    }
-    return null;
-}
-
-function findMainEntryInAsar(asarPath) {
-    const {header} = asar.getRawHeader(asarPath);
-
-    try {
-        const pkg = JSON.parse(asar.extractFile(asarPath, 'package.json').toString('utf8'));
-        if (pkg.main) {
-            const candidate = pkg.main.replace(/^\.\//, '');
-            if (getAsarEntry(header.files, candidate)) return candidate;
-        }
-    } catch {
-        /* no package.json or unreadable */
-    }
-
-    const candidates = [ASAR_MAIN_ENTRY, 'dist/main/index.js', 'app/dist/main/index.js', 'main/index.js', 'main.js', 'index.js'];
-    for (const c of candidates) {
-        if (getAsarEntry(header.files, c)) return c;
-    }
-
-    throw new Error(`Main entry not found in asar. Tried: ${candidates.join(', ')}`);
-}
-
-// ── Streaming asar patch ──────────────────────────────────────────────────────
-
-function patchAsarEntry(asarPath, entryPath, patchLine) {
-    const {header, headerSize} = asar.getRawHeader(asarPath);
-    const dataStart = 8 + headerSize;
-
-    const entry = getAsarEntry(header.files, entryPath);
-    if (!entry || entry.files) throw new Error(`Entry '${entryPath}' not found`);
-
-    const oldOffset = Number(entry.offset);
-    const oldSize = entry.size;
-
-    const rfd = fs.openSync(asarPath, 'r');
-    const originalBuf = Buffer.alloc(oldSize);
-    fs.readSync(rfd, originalBuf, 0, oldSize, dataStart + oldOffset);
-    fs.closeSync(rfd);
-
-    const originalStr = originalBuf.toString('utf8');
-    // Strip any existing Reflux main-inject import line(s) first so re-patching
-    // from a different install location replaces the old line instead of stacking
-    // a second one (two imports = two registerIpc() calls = "second handler").
-    const stripped = originalStr.replace(/await import\("[^"]*main-inject\.mjs"\);\n?/g, '');
-    const patchedStr = patchLine + '\n' + stripped;
-    if (patchedStr === originalStr) return false;
-
-    const patchedBuf = Buffer.from(patchedStr, 'utf8');
-    const sizeDelta = patchedBuf.length - oldSize;
-
-    entry.size = patchedBuf.length;
-    delete entry.integrity;
-
-    if (sizeDelta !== 0) {
-        (function adjustOffsets(files) {
-            for (const child of Object.values(files)) {
-                if (child.files) adjustOffsets(child.files);
-                else if (Number(child.offset) > oldOffset) {
-                    child.offset = String(Number(child.offset) + sizeDelta);
-                }
-            }
-        })(header.files);
-    }
-
-    const newHeaderBuf = pickleString(JSON.stringify(header));
-    const newSizeBuf = pickleUInt32(newHeaderBuf.length);
-
-    // Build temporary asar in system temp dir to avoid permission issues during creation
-    const tmpPath = path.join(os.tmpdir(), `reflux-patch-${Date.now()}.asar`);
-    const wfd = fs.openSync(tmpPath, 'w');
-    try {
-        fs.writeSync(wfd, newSizeBuf);
-        fs.writeSync(wfd, newHeaderBuf);
-
-        const CHUNK = 4 * 1024 * 1024;
-        const rfd2 = fs.openSync(asarPath, 'r');
-        const asarTotalSize = fs.fstatSync(rfd2).size;
-        const entryAbsStart = dataStart + oldOffset;
-
-        for (let pos = dataStart; pos < entryAbsStart; ) {
-            const len = Math.min(CHUNK, entryAbsStart - pos);
-            const chunk = Buffer.allocUnsafe(len);
-            fs.readSync(rfd2, chunk, 0, len, pos);
-            fs.writeSync(wfd, chunk);
-            pos += len;
-        }
-
-        fs.writeSync(wfd, patchedBuf);
-
-        for (let pos = entryAbsStart + oldSize; pos < asarTotalSize; ) {
-            const len = Math.min(CHUNK, asarTotalSize - pos);
-            const chunk = Buffer.allocUnsafe(len);
-            fs.readSync(rfd2, chunk, 0, len, pos);
-            fs.writeSync(wfd, chunk);
-            pos += len;
-        }
-
-        fs.closeSync(rfd2);
-    } catch (err) {
-        fs.closeSync(wfd);
-        safeUnlink(tmpPath);
-        throw err;
-    }
-    fs.closeSync(wfd);
-
-    safeMove(tmpPath, asarPath);
-    return true;
-}
-
 // ── Install / Repair ───────────────────────────────────────────────────────────
 
 async function runInstall(asarPath) {
@@ -365,13 +220,14 @@ async function runInstall(asarPath) {
         } catch { /* skip */ }
     }
 
-    const mainInjectLine = `await import(${JSON.stringify(pathToFileURL(REFLUX_MAIN).href)});`;
+    const mainInjectLine = buildMainInjectLine(REFLUX_MAIN);
 
     send('step', 'Patching app.asar…');
     let patched;
     try {
         const mainEntry = findMainEntryInAsar(asarPath);
-        patched = patchAsarEntry(asarPath, mainEntry, mainInjectLine);
+        // Elevation-aware replace/unlink so the GUI can write under /opt on Linux.
+        patched = patchAsarEntry(asarPath, mainEntry, mainInjectLine, {replace: safeMove, unlink: safeUnlink});
     } catch (err) {
         send('warn', `Streaming patch failed (${err.message}), falling back to full extract…`);
         patched = await runInstallFull(asarPath, resourcesDir, mainInjectLine);
@@ -392,9 +248,8 @@ async function runInstallFull(asarPath, resourcesDir, mainInjectLine) {
     asar.extractAll(asarPath, extractDir);
 
     send('step', 'Locating main entry…');
-    const candidates = [ASAR_MAIN_ENTRY, 'dist/main/index.js', 'app/dist/main/index.js', 'main/index.js', 'main.js', 'index.js'];
     let mainEntryPath = null;
-    for (const c of candidates) {
+    for (const c of MAIN_ENTRY_CANDIDATES) {
         const p = path.join(extractDir, ...c.split('/'));
         if (fs.existsSync(p)) {
             mainEntryPath = p;
@@ -403,14 +258,13 @@ async function runInstallFull(asarPath, resourcesDir, mainInjectLine) {
     }
     if (!mainEntryPath) {
         safeRemoveDir(extractDir);
-        throw new Error(`Main entry not found. Tried: ${candidates.join(', ')}`);
+        throw new Error(`Main entry not found. Tried: ${MAIN_ENTRY_CANDIDATES.join(', ')}`);
     }
 
     const contents = fs.readFileSync(mainEntryPath, 'utf8');
-    // Strip existing Reflux main-inject import line(s) so re-patching from a
-    // different location replaces rather than stacks (avoids double registerIpc).
-    const stripped = contents.replace(/await import\("[^"]*main-inject\.mjs"\);\n?/g, '');
-    const patchedStr = mainInjectLine + '\n' + stripped;
+    // Strip existing Reflux import lines so re-patching from a different location
+    // replaces rather than stacks (avoids double registerIpc).
+    const patchedStr = mainInjectLine + '\n' + stripRefluxImports(contents);
     if (patchedStr === contents) {
         safeRemoveDir(extractDir);
         return false;

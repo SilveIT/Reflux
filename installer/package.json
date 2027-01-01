@@ -37,6 +37,7 @@
     "files": [
       "gui/**/*",
       "paths.js",
+      "asar-patch.js",
       "node_modules/**/*",
       "package.json"
     ],
