@@ -271,31 +271,41 @@ async function patchPendingPackages() {
 }
 
 /**
- * Velopack downloads update nupkgs into packages\ and applies them on quit
- * (UpdateManager.waitExitThenApplyUpdate).  Wrapping that method patches every
- * unpatched package before apply on every apply path — no race, no watcher.
+ * Velopack downloads update nupkgs into packages\ and applies them on quit via
+ * UpdateManager.waitExitThenApplyUpdate.  velopack is a CJS module inside
+ * app.asar, loaded lazily by Fluxer's shell-self-update code (not at startup),
+ * and our ESM module lives outside the asar so createRequire(import.meta.url)
+ * can't resolve it.  We grab the loaded module from the CJS require cache and
+ * wrap waitExitThenApplyUpdate so every unpatched nupkg is patched before apply.
+ *
+ * Hooked at will-quit (registered early, so it runs before Fluxer's own
+ * will-quit apply handler): by then velopack is guaranteed loaded, and the wrap
+ * happens before the apply call proceeds.  No watcher, no race.
  */
 function startNupkgSurvival() {
-	try {
-		// velopack is already loaded by Fluxer's bootstrap inside app.asar.
-		// Grab it from the require cache rather than resolving the module path.
-		const cache = require('module')._cache;
-		let UpdateManager = null;
-		for (const key of Object.keys(cache)) {
-			const mod = cache[key];
-			if (mod && mod.exports && mod.exports.UpdateManager && key.includes('velopack')) {
-				UpdateManager = mod.exports.UpdateManager;
-				break;
+	app.on('will-quit', () => {
+		try {
+			const cache = require('module')._cache;
+			let UpdateManager = null;
+			for (const key of Object.keys(cache)) {
+				const mod = cache[key];
+				if (mod && mod.exports && mod.exports.UpdateManager && key.includes('velopack')) {
+					UpdateManager = mod.exports.UpdateManager;
+					break;
+				}
 			}
+			if (!UpdateManager) {
+				console.warn('[Reflux:Main] velopack UpdateManager not in require cache; update may not survive');
+				return;
+			}
+			const origApply = UpdateManager.prototype.waitExitThenApplyUpdate;
+			UpdateManager.prototype.waitExitThenApplyUpdate = function (...args) {
+				return patchPendingPackages().then(() => origApply.apply(this, args));
+			};
+		} catch (err) {
+			console.warn('[Reflux:Main] velopack apply hook unavailable:', err.message);
 		}
-		if (!UpdateManager) throw new Error('velopack UpdateManager not in require cache');
-		const origApply = UpdateManager.prototype.waitExitThenApplyUpdate;
-		UpdateManager.prototype.waitExitThenApplyUpdate = function (...args) {
-			return patchPendingPackages().then(() => origApply.apply(this, args));
-		};
-	} catch (err) {
-		console.warn('[Reflux:Main] velopack apply hook unavailable:', err.message);
-	}
+	});
 }
 
 // ---------------------------------------------------------------------------
