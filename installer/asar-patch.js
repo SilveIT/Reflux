@@ -113,19 +113,18 @@ function stripRefluxImports(source) {
 // ---------------------------------------------------------------------------
 
 /**
- * Prepend `patchLine` to one file inside app.asar without repacking the whole
- * archive.  Only the header and the target entry are rewritten; every other file
- * keeps its original bytes and offset.  Existing Reflux import lines are stripped
- * first so re-patching from a different install location replaces (not stacks) —
- * two imports would evaluate main-inject.mjs twice and double-register IPC.
+ * Rewrite one file inside app.asar in place without repacking the whole archive.
+ * Only the header and the target entry are rewritten; every other file keeps its
+ * original bytes and offset.  `transform(originalContent)` produces the new
+ * content; if it equals the original, nothing is written.
  *
  * @param {string}   asarPath
- * @param {string}   entryPath  entry inside the asar
- * @param {string}   patchLine  the import line to prepend
- * @param {object}  [hooks]     {replace(src,dest), unlink(p)} — defaults to fs
- * @returns {boolean} true if patched, false if already exactly this line
+ * @param {string}   entryPath          entry inside the asar
+ * @param {Function} transform          (originalStr) => newStr
+ * @param {object}  [hooks]             {replace(src,dest), unlink(p)} — defaults to fs
+ * @returns {boolean} true if rewritten, false if unchanged
  */
-function patchAsarEntry(asarPath, entryPath, patchLine, hooks = {}) {
+function rewriteAsarEntry(asarPath, entryPath, transform, hooks = {}) {
   const replace = hooks.replace || ((src, dest) => fs.copyFileSync(src, dest));
   const unlink  = hooks.unlink  || ((p) => { if (fs.existsSync(p)) fs.unlinkSync(p); });
 
@@ -147,10 +146,10 @@ function patchAsarEntry(asarPath, entryPath, patchLine, hooks = {}) {
   }
 
   const originalStr = originalBuf.toString('utf8');
-  const patchedStr  = `${patchLine}\n${stripRefluxImports(originalStr)}`;
-  if (patchedStr === originalStr) return false;
+  const newStr      = transform(originalStr);
+  if (newStr === originalStr) return false;
 
-  const patchedBuf = Buffer.from(patchedStr, 'utf8');
+  const patchedBuf = Buffer.from(newStr, 'utf8');
   const sizeDelta  = patchedBuf.length - oldSize;
 
   entry.size = patchedBuf.length;
@@ -208,6 +207,27 @@ function patchAsarEntry(asarPath, entryPath, patchLine, hooks = {}) {
   return true;
 }
 
+/**
+ * Prepend the Reflux main-inject import line to the asar's main entry.  Existing
+ * Reflux import lines are stripped first so re-patching from a different install
+ * location replaces (not stacks) — two imports would evaluate main-inject.mjs
+ * twice and double-register IPC.
+ */
+function patchAsarEntry(asarPath, entryPath, patchLine, hooks = {}) {
+  return rewriteAsarEntry(asarPath, entryPath,
+    (s) => `${patchLine}\n${stripRefluxImports(s)}`, hooks);
+}
+
+/**
+ * Strip the Reflux main-inject import line from an asar's main entry, leaving the
+ * pristine original.  Used to make app.asar.bak a true original even when the
+ * source asar was already patched, so uninstalling restores a Reflux-free app.
+ * No-op if the asar has no Reflux line.
+ */
+function stripMainInject(asarPath, hooks = {}) {
+  return rewriteAsarEntry(asarPath, findMainEntryInAsar(asarPath), stripRefluxImports, hooks);
+}
+
 module.exports = {
   MAIN_ENTRY_CANDIDATES,
   pickleUInt32,
@@ -216,5 +236,7 @@ module.exports = {
   findMainEntryInAsar,
   buildMainInjectLine,
   stripRefluxImports,
+  rewriteAsarEntry,
   patchAsarEntry,
+  stripMainInject,
 };

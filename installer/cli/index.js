@@ -15,7 +15,7 @@
 const path = require('path');
 const fs   = require('fs');
 const {findResourcesDir} = require('../paths.js');
-const {findMainEntryInAsar, buildMainInjectLine, patchAsarEntry} = require('../asar-patch.js');
+const {findMainEntryInAsar, buildMainInjectLine, patchAsarEntry, stripMainInject} = require('../asar-patch.js');
 
 // When compiled with pkg, __dirname is a virtual snapshot path.
 // Use the exe's actual directory and navigate up to the repo root instead.
@@ -47,6 +47,9 @@ async function main() {
   // ── Step 1: Backup ──────────────────────────────────────────────────────
   if (!fs.existsSync(bakPath)) {
     fs.copyFileSync(asarPath, bakPath);
+    // Keep the backup pristine: strip any Reflux import line so uninstalling
+    // restores a Reflux-free app even if the source asar was already patched.
+    stripMainInject(bakPath);
     console.log(`[Reflux] Backup created: ${bakPath}`);
   } else {
     console.log(`[Reflux] Backup already present: ${bakPath}`);

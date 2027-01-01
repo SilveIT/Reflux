@@ -8,7 +8,7 @@ const http = require('node:http');
 const os = require('node:os');
 const {execSync} = require('node:child_process');
 const asar = require('@electron/asar');
-const {MAIN_ENTRY_CANDIDATES, findMainEntryInAsar, buildMainInjectLine, stripRefluxImports, patchAsarEntry} = require('../asar-patch.js');
+const {MAIN_ENTRY_CANDIDATES, findMainEntryInAsar, buildMainInjectLine, stripRefluxImports, patchAsarEntry, stripMainInject} = require('../asar-patch.js');
 
 process.noAsar = true;
 
@@ -202,6 +202,9 @@ async function runInstall(asarPath) {
     send('step', 'Backing up app.asar…');
     if (!fs.existsSync(bakPath)) {
         safeCopyFile(asarPath, bakPath);
+        // Keep the backup pristine: strip any Reflux import line so uninstalling
+        // restores a Reflux-free app even if the source asar was already patched.
+        stripMainInject(bakPath, {replace: safeMove, unlink: safeUnlink});
     } else {
         send('warn', 'Backup already exists — skipping.');
     }
