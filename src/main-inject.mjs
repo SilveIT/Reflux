@@ -277,10 +277,18 @@ async function patchPendingPackages() {
  */
 function startNupkgSurvival() {
 	try {
-		// velopack lives inside app.asar; resolve it from the asar's node_modules.
-		const asarDir = path.join(path.dirname(process.execPath), 'resources');
-		const req = createRequire(path.join(asarDir, 'node_modules', 'velopack', 'index.js'));
-		const {UpdateManager} = req('velopack');
+		// velopack is already loaded by Fluxer's bootstrap inside app.asar.
+		// Grab it from the require cache rather than resolving the module path.
+		const cache = require('module')._cache;
+		let UpdateManager = null;
+		for (const key of Object.keys(cache)) {
+			const mod = cache[key];
+			if (mod && mod.exports && mod.exports.UpdateManager && key.includes('velopack')) {
+				UpdateManager = mod.exports.UpdateManager;
+				break;
+			}
+		}
+		if (!UpdateManager) throw new Error('velopack UpdateManager not in require cache');
 		const origApply = UpdateManager.prototype.waitExitThenApplyUpdate;
 		UpdateManager.prototype.waitExitThenApplyUpdate = function (...args) {
 			return patchPendingPackages().then(() => origApply.apply(this, args));
